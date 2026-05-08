@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stickman Royale: Ultimate Elimination</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #1a1a1a; font-family: 'Arial Black', sans-serif; color: white; }
+        canvas { display: block; background: #87CEEB; }
+        
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; display: flex; flex-direction: column; align-items: center; z-index: 10; }
+        
+        /* HUD Styles */
+        #match-hud { position: absolute; top: 20px; display: flex; gap: 20px; font-size: 22px; text-shadow: 2px 2px #000; }
+        .hud-pill { background: rgba(0,0,0,0.7); padding: 10px 20px; border-radius: 30px; border: 2px solid #3498db; }
+        .qualify-text { color: #2ecc71; }
+
+        /* Boost Bar */
+        #boost-container { position: absolute; bottom: 30px; width: 300px; height: 20px; background: rgba(0,0,0,0.5); border: 3px solid #fff; border-radius: 10px; overflow: hidden; }
+        #boost-bar { width: 0%; height: 100%; background: #f1c40f; transition: width 0.1s; }
+
+        /* Menu Panels */
+        .overlay-panel { pointer-events: auto; background: rgba(0,0,0,0.95); padding: 40px; border-radius: 25px; border: 5px solid #f1c40f; text-align: center; margin-top: 15vh; box-shadow: 0 0 30px rgba(0,0,0,0.5); }
+        .btn { background: #2ecc71; border: none; padding: 20px 50px; color: white; font-size: 24px; border-radius: 12px; cursor: pointer; margin-top: 20px; pointer-events: auto; transition: 0.2s; }
+        .btn:hover { transform: scale(1.05); background: #27ae60; }
+        
+        /* Announcer */
+        #announcer { position: absolute; top: 35%; font-size: 100px; font-weight: 900; color: #e74c3c; text-shadow: 6px 6px #000; opacity: 0; transform: scale(0.5); transition: 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275); }
+        #announcer.show { opacity: 1; transform: scale(1); }
+
+        /* Winner Stadium */
+        #winner-screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: radial-gradient(circle, #2980b9, #2c3e50); display: flex; flex-direction: column; align-items: center; justify-content: center; z-index: 100; pointer-events: auto; }
+        .podium { width: 220px; height: 120px; background: #f1c40f; border: 5px solid #fff; margin-top: 20px; display: flex; align-items: center; justify-content: center; box-shadow: 0 10px 0 #d35400; }
+        
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+<div id="ui-layer">
+    <div id="main-menu" class="overlay-panel">
+        <h1 style="font-size: 48px; color: #f1c40f; margin: 0;">STICKMAN ROYALE</h1>
+        <p style="font-size: 18px; color: #bdc3c7;">USE [E] TO BOOST AT 100%</p>
+        <div style="margin: 20px 0;">
+            <input type="text" id="username" placeholder="NAME" style="padding: 10px; font-size: 18px; border-radius: 5px; border: none; width: 200px; text-align: center;">
+        </div>
+        <button class="btn" id="btn-join">JOIN LOBBY</button>
+    </div>
+
+    <div id="match-hud" class="hidden">
+        <div class="hud-pill qualify-text">QUALIFIED: <span id="q-count">0</span> / <span id="q-limit">0</span></div>
+        <div class="hud-pill">ROUND: <span id="round-num">1</span></div>
+    </div>
+
+    <div id="boost-container" class="hidden">
+        <div id="boost-bar"></div>
+    </div>
+
+    <div id="announcer">ROUND OVER!</div>
+
+    <div id="winner-screen" class="hidden">
+        <h1 style="font-size: 70px; color: #f1c40f; text-shadow: 4px 4px #000; margin: 0;">CHAMPION!</h1>
+        <canvas id="podiumCanvas" width="200" height="200"></canvas>
+        <div class="podium"><h2 id="winner-name" style="color: #000; margin: 0;">NAME</h2></div>
+        <p style="margin-top: 30px; font-size: 20px;">Returning to lobby in <span id="lobby-timer">15</span>s...</p>
+    </div>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+<script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+
+<script>
+    const firebaseConfig = { databaseURL: "https://plantsvszombies-a4c6b-default-rtdb.firebaseio.com" };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+    const myId = "Ply_" + Math.random().toString(36).substr(2, 6);
+    const playersRef = db.ref('royale_boost/players');
+    const matchRef = db.ref('royale_boost/match');
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+
+    let gameState = "MENU", playersList = {}, obstacles = [], cameraX = 0;
+    let round = 1, qLimit = 0, myName = "Player", isEliminated = false;
+    
+    const player = {
+        x: 100, y: 300, vx: 0, vy: 0, color: "#3498db", 
+        grounded: false, canDoubleJump: true, finished: false,
+        energy: 100, dir: 1, opacity: 1, falling: false
+    };
+
+    const keys = {};
+
+    function playPop(freq) {
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        o.connect(g); g.connect(audioCtx.destination);
+        g.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+        o.start(); o.stop(audioCtx.currentTime + 0.1);
+    }
+
+    function drawStickman(context, x, y, color, alpha = 1, isBoostReady = false) {
+        context.save();
+        context.globalAlpha = alpha;
+        
+        // Scale effect if boost is ready
+        if (isBoostReady) {
+            let s = 1 + Math.sin(Date.now() / 100) * 0.05;
+            context.translate(x+10, y+25); context.scale(s, s); context.translate(-(x+10), -(y+25));
+            context.strokeStyle = "#f1c40f"; // Gold glow
+            context.lineWidth = 6;
+        } else {
+            context.strokeStyle = color;
+            context.lineWidth = 4;
+        }
+
+        context.lineCap = "round";
+        context.beginPath();
+        context.arc(x+10, y+10, 8, 0, Math.PI * 2);
+        context.moveTo(x+10, y+18); context.lineTo(x+10, y+35);
+        context.moveTo(x, y+25); context.lineTo(x+20, y+25);
+        context.moveTo(x+10, y+35); context.lineTo(x, y+50);
+        context.moveTo(x+10, y+35); context.lineTo(x+20, y+50);
+        context.stroke();
+        context.restore();
+    }
+
+    function generateMap(seed, r) {
+        let rng = seed; function random() { rng = (rng * 9301 + 49297) % 233280; return rng / 233280; }
+        obstacles = [{x: 0, y: 550, w: 400, h: 50, type: 'platform'}];
+        let lx = 400;
+        let count = 15 + (r * 12);
+        for(let i=0; i < count; i++) {
+            let gap = 130 + random() * 110;
+            let width = 100 + random() * 150;
+            let y = 300 + random() * 250;
+            let type = 'platform';
+            let rVal = random();
+            if (rVal > 0.8) type = 'spinner';
+            else if (rVal > 0.7) type = 'slime';
+            else if (rVal > 0.6) type = 'boost_pad';
+
+            obstacles.push({ x: lx + gap, y: y, w: width, h: 30, type: type, angle: 0, spinSpeed: 0.06 + (random()*0.1) });
+            lx += gap + width;
+        }
+        obstacles.push({x: lx + 300, y: -500, w: 150, h: 2000, type: 'finish'});
+    }
+
+    document.getElementById('btn-join').onclick = () => {
+        myName = document.getElementById('username').value || "Stickman";
+        document.getElementById('main-menu').classList.add('hidden');
+        document.getElementById('match-hud').classList.remove('hidden');
+        document.getElementById('boost-container').classList.remove('hidden');
+        gameState = "LOBBY";
+        playersRef.child(myId).set({ id: myId, name: myName, color: player.color, x: 100, y: 300, finished: false, eliminated: false });
+        playersRef.child(myId).onDisconnect().remove();
+    };
+
+    matchRef.on('value', snap => {
+        const m = snap.val() || {};
+        if (m.state === "STARTING") {
+            round = m.round;
+            gameState = "PLAYING";
+            player.finished = false; player.x = 100; player.y = 300; player.vx = 0; player.vy = 0; player.opacity = 1;
+            const runners = Object.values(playersList).filter(p => !p.eliminated).length;
+            qLimit = Math.max(1, runners - 1);
+            document.getElementById('round-num').innerText = round;
+            document.getElementById('q-limit').innerText = qLimit;
+            document.getElementById('announcer').classList.remove('show');
+            generateMap(m.seed, round);
+        } else if (m.state === "ROUND_OVER") {
+            gameState = "OVER";
+            document.getElementById('announcer').classList.add('show');
+            if (!player.finished) { player.falling = true; playersRef.child(myId).update({ eliminated: true }); }
+            const hostId = Object.keys(playersList)[0];
+            if (myId === hostId) {
+                setTimeout(() => {
+                    const survivors = Object.values(playersList).filter(p => !p.eliminated);
+                    if (survivors.length <= 1) matchRef.update({ state: "PODIUM", winner: survivors[0] || {name: "Ghost", color: "#fff"} });
+                    else matchRef.update({ state: "STARTING", round: round + 1, seed: Math.random() });
+                }, 4000);
+            }
+        } else if (m.state === "PODIUM") {
+            gameState = "WINNER";
+            document.getElementById('winner-screen').classList.remove('hidden');
+            document.getElementById('winner-name').innerText = m.winner.name;
+            const pCtx = document.getElementById('podiumCanvas').getContext('2d');
+            drawStickman(pCtx, 80, 80, m.winner.color, 1, false);
+            let time = 15;
+            setInterval(() => { time--; document.getElementById('lobby-timer').innerText = time; if(time==0) location.reload(); }, 1000);
+        }
+    });
+
+    playersRef.on('value', snap => {
+        playersList = snap.val() || {};
+        const qCount = Object.values(playersList).filter(p => p.finished).length;
+        document.getElementById('q-count').innerText = qCount;
+        const hostId = Object.keys(playersList)[0];
+        if (myId === hostId && qLimit > 0 && qCount >= qLimit && gameState === "PLAYING") {
+            matchRef.update({ state: "ROUND_OVER" });
+        }
+    });
+
+    function update() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        if (gameState === "PLAYING") {
+            player.vx *= 0.85; player.vy += 0.7;
+            if (keys['d']) { player.vx += 0.8; player.dir = 1; }
+            if (keys['a']) { player.vx -= 0.8; player.dir = -1; }
+            player.x += player.vx; player.y += player.vy;
+
+            // Passive Energy Charge
+            player.energy = Math.min(100, player.energy + 0.4);
+            document.getElementById('boost-bar').style.width = player.energy + "%";
+
+            let groundedCheck = false;
+            obstacles.forEach(o => {
+                if (o.type === 'spinner') o.angle += o.spinSpeed;
+                if (player.x < o.x + o.w && player.x + 20 > o.x && player.y < o.y + o.h && player.y + 50 > o.y) {
+                    if (o.type === 'finish' && !player.finished) {
+                        player.finished = true; playPop(600); playersRef.child(myId).update({ finished: true });
+                    }
+                    if (o.type === 'boost_pad') player.vx = 40;
+                    if (o.type === 'slime') player.vx *= 0.4;
+                    if (o.type === 'spinner') {
+                        player.vx = (player.x - (o.x + o.w/2)) > 0 ? 15 : -15; player.vy = -10; playPop(200);
+                    }
+                    if (player.vy > 0 && player.y + 40 < o.y + 10) {
+                        player.y = o.y - 50; player.vy = 0; player.grounded = true; player.canDoubleJump = true; groundedCheck = true;
+                    }
+                }
+            });
+            if (!groundedCheck) player.grounded = false;
+            if (player.y > canvas.height + 500) { player.x = 100; player.y = 300; player.vy = 0; }
+            cameraX = player.x - canvas.width / 3;
+            playersRef.child(myId).update({ x: player.x, y: player.y, b: player.energy >= 100 });
+        }
+
+        ctx.save();
+        ctx.translate(-cameraX, 0);
+        obstacles.forEach(o => {
+            ctx.save();
+            if (o.type === 'spinner') {
+                ctx.translate(o.x + o.w/2, o.y + o.h/2); ctx.rotate(o.angle);
+                ctx.fillStyle = "#e67e22"; ctx.fillRect(-o.w/2, -o.h/2, o.w, o.h);
+            } else {
+                ctx.fillStyle = o.type === 'finish' ? '#2ecc71' : (o.type === 'slime' ? 'rgba(46,204,113,0.6)' : (o.type === 'boost_pad' ? '#f1c40f' : '#34495e'));
+                ctx.fillRect(o.x, o.y, o.w, o.h);
+            }
+            ctx.restore();
+        });
+
+        Object.values(playersList).forEach(p => {
+            if (p.eliminated && gameState === "OVER") { p.y += 8; p.opacity = (p.opacity || 1) - 0.02; }
+            if (p.opacity > 0) {
+                drawStickman(ctx, p.x, p.y, p.finished ? "#2ecc71" : p.color, p.opacity || 1, p.b);
+                ctx.fillStyle = "white"; ctx.font = "bold 14px Arial"; ctx.textAlign = "center";
+                ctx.fillText(p.name || "...", p.x + 10, p.y - 15);
+            }
+        });
+        ctx.restore();
+        requestAnimationFrame(update);
+    }
+
+    window.addEventListener('keydown', e => {
+        const k = e.key.toLowerCase(); keys[k] = true;
+        if (gameState === "PLAYING") {
+            if (k === ' ' || k === 'w') {
+                if (player.grounded) { player.vy = -15; player.grounded = false; playPop(300); }
+                else if (player.canDoubleJump) { player.vy = -13; player.canDoubleJump = false; playPop(400); }
+            }
+            if (k === 'e' && player.energy >= 100) {
+                player.vx = player.dir * 35; player.energy = 0; playPop(500);
+            }
+        }
+    });
+    window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+    setInterval(() => {
+        const hostId = Object.keys(playersList)[0];
+        if (myId === hostId && gameState === "LOBBY" && Object.keys(playersList).length >= 2) {
+            matchRef.update({ state: "STARTING", round: 1, seed: Math.random() });
+        }
+    }, 3000);
+
+    update();
+</script>
+</body>
+</html>
